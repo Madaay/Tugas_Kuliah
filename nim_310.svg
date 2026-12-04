@@ -1,0 +1,65 @@
+// ============================================================
+// nim_310.svgf - Tugas Grafika Komputer
+// Atas : angka "3 1 0" dari primitif LINE (simetris terhadap x = 400)
+// Bawah: contoh seluruh primitif, disusun dalam sel tanpa tumpang tindih
+// ============================================================
+SVGF 1.0
+
+CANVAS 800 600 #EECCBB
+
+// ------------------------------------------------------------
+// ANGKA "3 1 0"  (tinggi 140, garis tebal 14, margin kiri-kanan 190)
+// ------------------------------------------------------------
+
+// Angka 3  (x: 190 - 290)
+LINE 190 40 290 40 #3E2723 14
+LINE 290 40 290 180 #3E2723 14
+LINE 215 110 290 110 #3E2723 14
+LINE 190 180 290 180 #3E2723 14
+
+// Angka 1  (pusat x = 400)
+LINE 400 40 400 180 #3E2723 14
+LINE 365 70 400 40 #3E2723 14
+LINE 365 180 435 180 #3E2723 14
+
+// Angka 0  (x: 510 - 610)
+LINE 510 40 610 40 #3E2723 14
+LINE 610 40 610 180 #3E2723 14
+LINE 610 180 510 180 #3E2723 14
+LINE 510 180 510 40 #3E2723 14
+
+// Garis pemisah
+LINE 40 230 760 230 #8D6E63 2
+
+// ------------------------------------------------------------
+// BARIS 1 (pusat y = 330): POINT, LINE, RECT, CIRCLE
+// ------------------------------------------------------------
+
+// POINT - tiga titik dengan ukuran 8, 14, 20
+POINT 65 330 #D32F2F 8
+POINT 100 330 #D32F2F 14
+POINT 140 330 #D32F2F 20
+
+// LINE - garis diagonal tebal
+LINE 245 375 355 285 #1565C0 8
+
+// RECT - persegi panjang 120 x 80
+RECT 440 290 120 80 #2E7D32 4 #A5D6A7
+
+// CIRCLE - jari-jari 45
+CIRCLE 700 330 45 #6A1B9A 4 #CE93D8
+
+// ------------------------------------------------------------
+// BARIS 2 (pusat y = 490): ELLIPSE, POLYGON segilima, STAR
+// ------------------------------------------------------------
+
+// ELLIPSE - rx 70, ry 40
+ELLIPSE 133 490 70 40 #E65100 4 #FFCC80
+
+// POLYGON - segilima beraturan berpusat di (400, 490), radius 60
+POLYGON 400 430 457.1 471.5 435.3 538.5 364.7 538.5 342.9 471.5 #00695C 4 #80CBC4
+
+// STAR - bintang 5 sudut, r luar 65, r dalam 26
+STAR 667 490 5 65 26 #AD1457 4 #F48FB1
+
+END

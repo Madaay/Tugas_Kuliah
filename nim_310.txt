@@ -1,0 +1,349 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+SVGF Viewer - penampil Simple Vector Graphics Format (.svgf)
+Tugas Grafika Komputer
+
+Hanya memakai library bawaan Python (tkinter), tanpa instalasi tambahan.
+
+Cara pakai:
+    python svgf_viewer.py                 -> memuat nim_310.svgf (satu folder)
+    python svgf_viewer.py gambar.svgf     -> memuat file dari argumen CLI
+    (jika file tidak ditemukan, dialog pilih file akan muncul)
+
+Sintaks yang didukung:
+    // komentar
+    SVGF 1.0
+    CANVAS  <w> <h> <bg>
+    POINT   <x> <y> <color> <size>
+    LINE    <x1> <y1> <x2> <y2> <color> <thickness>
+    RECT    <x> <y> <w> <h> <stroke> <stroke_w> <fill>
+    CIRCLE  <cx> <cy> <r> <stroke> <stroke_w> <fill>
+    ELLIPSE <cx> <cy> <rx> <ry> <stroke> <stroke_w> <fill>
+    POLYGON <x1> <y1> ... <xn> <yn> <stroke> <stroke_w> <fill>
+    STAR    <cx> <cy> <n> <r_luar> <r_dalam> <stroke> <stroke_w> <fill>
+    END
+
+Warna berformat hex (#RGB / #RRGGBB). Gunakan "none" untuk tanpa warna
+(garis tepi atau isi transparan).
+"""
+
+import math
+import os
+import re
+import sys
+import tkinter as tk
+from dataclasses import dataclass, field
+from tkinter import filedialog, messagebox
+
+WINDOW_TITLE = "SVGF Viewer - NIM 310 & Shapes"
+DEFAULT_FILE = "nim_310.svgf"
+
+HEX_COLOR = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
+NO_COLOR = {"none", "-", "transparent"}
+
+
+# --------------------------------------------------------------------------
+# Model data
+# --------------------------------------------------------------------------
+class SVGFError(Exception):
+    """Kesalahan sintaks pada file .svgf."""
+
+
+@dataclass
+class Shape:
+    """Bentuk yang sudah dinormalisasi menjadi 4 primitif milik tkinter."""
+    kind: str                 # "line" | "rectangle" | "oval" | "polygon"
+    coords: list              # daftar koordinat [x1, y1, x2, y2, ...]
+    outline: str = ""         # warna garis tepi ("" = tanpa garis tepi)
+    width: float = 1          # tebal garis tepi / tebal garis
+    fill: str = ""            # warna isi ("" = transparan)
+
+
+@dataclass
+class Document:
+    width: int = 800
+    height: int = 600
+    background: str = "#FFFFFF"
+    shapes: list = field(default_factory=list)
+    warnings: list = field(default_factory=list)
+
+
+# --------------------------------------------------------------------------
+# Fungsi bantu parsing
+# --------------------------------------------------------------------------
+def to_number(token, name):
+    try:
+        return float(token)
+    except ValueError:
+        raise SVGFError(f"{name} harus berupa angka, bukan '{token}'")
+
+
+def to_positive_int(token, name):
+    value = to_number(token, name)
+    if value <= 0 or value != int(value):
+        raise SVGFError(f"{name} harus bilangan bulat positif, bukan '{token}'")
+    return int(value)
+
+
+def to_color(token):
+    if token.lower() in NO_COLOR:
+        return ""
+    if HEX_COLOR.match(token):
+        return token
+    raise SVGFError(f"warna harus berformat hex (#RRGGBB) atau 'none', bukan '{token}'")
+
+
+def expect_args(args, count, usage):
+    if len(args) != count:
+        raise SVGFError(f"butuh {count} argumen, ditemukan {len(args)}. Format: {usage}")
+
+
+def parse_style(stroke, stroke_width, fill):
+    """Mengubah 3 token gaya (stroke, stroke_width, fill) menjadi nilai tkinter."""
+    outline = to_color(stroke)
+    width = to_number(stroke_width, "stroke_width")
+    if width <= 0:
+        outline = ""
+    return outline, width, to_color(fill)
+
+
+# --------------------------------------------------------------------------
+# Parser
+# --------------------------------------------------------------------------
+class SVGFParser:
+    """Membaca teks .svgf lalu menghasilkan objek Document."""
+
+    def parse_file(self, path):
+        with open(path, "r", encoding="utf-8-sig") as f:
+            return self.parse_text(f.read())
+
+    def parse_text(self, text):
+        doc = Document()
+        handlers = {
+            "CANVAS": self._canvas,
+            "POINT": self._point,
+            "LINE": self._line,
+            "RECT": self._rect,
+            "CIRCLE": self._circle,
+            "ELLIPSE": self._ellipse,
+            "POLYGON": self._polygon,
+            "STAR": self._star,
+        }
+
+        header_found = False
+        end_found = False
+
+        for line_no, raw in enumerate(text.splitlines(), start=1):
+            line = raw.split("//", 1)[0].strip()      # buang komentar
+            if not line:                               # abaikan baris kosong
+                continue
+
+            tokens = line.split()
+            command, args = tokens[0].upper(), tokens[1:]
+
+            # Baris pertama yang bermakna harus header "SVGF 1.0"
+            if not header_found:
+                if command == "SVGF" and args == ["1.0"]:
+                    header_found = True
+                    continue
+                raise SVGFError(f"Baris {line_no}: file harus diawali 'SVGF 1.0'")
+
+            if command == "END":
+                end_found = True
+                break
+
+            handler = handlers.get(command)
+            if handler is None:
+                doc.warnings.append(f"Baris {line_no}: perintah '{tokens[0]}' tidak dikenal")
+                continue
+
+            try:
+                shape = handler(args, doc)
+            except SVGFError as err:
+                doc.warnings.append(f"Baris {line_no} ({command}): {err}")
+                continue
+            if shape is not None:
+                doc.shapes.append(shape)
+
+        if not end_found:
+            doc.warnings.append("Penutup 'END' tidak ditemukan")
+        return doc
+
+    # ---- handler tiap perintah -------------------------------------------
+    def _canvas(self, args, doc):
+        expect_args(args, 3, "CANVAS <width> <height> <bg_color>")
+        doc.width = to_positive_int(args[0], "width")
+        doc.height = to_positive_int(args[1], "height")
+        doc.background = to_color(args[2]) or "#FFFFFF"
+
+    def _point(self, args, doc):
+        expect_args(args, 4, "POINT <x> <y> <color> <size>")
+        x, y = to_number(args[0], "x"), to_number(args[1], "y")
+        size = to_number(args[3], "size")
+        half = size / 2
+        # Persegi size x size yang berpusat di (x, y), tanpa garis tepi
+        return Shape("rectangle", [x - half, y - half, x + half, y + half],
+                     outline="", fill=to_color(args[2]))
+
+    def _line(self, args, doc):
+        expect_args(args, 6, "LINE <x1> <y1> <x2> <y2> <color> <thickness>")
+        coords = [to_number(a, n) for a, n in zip(args[:4], ("x1", "y1", "x2", "y2"))]
+        return Shape("line", coords, width=to_number(args[5], "thickness"),
+                     fill=to_color(args[4]))
+
+    def _rect(self, args, doc):
+        expect_args(args, 7, "RECT <x> <y> <width> <height> <stroke> <stroke_w> <fill>")
+        x, y, w, h = (to_number(a, n) for a, n in zip(args[:4], ("x", "y", "width", "height")))
+        outline, width, fill = parse_style(*args[4:7])
+        return Shape("rectangle", [x, y, x + w, y + h], outline, width, fill)
+
+    def _circle(self, args, doc):
+        expect_args(args, 6, "CIRCLE <cx> <cy> <radius> <stroke> <stroke_w> <fill>")
+        cx, cy, r = (to_number(a, n) for a, n in zip(args[:3], ("cx", "cy", "radius")))
+        outline, width, fill = parse_style(*args[3:6])
+        return Shape("oval", [cx - r, cy - r, cx + r, cy + r], outline, width, fill)
+
+    def _ellipse(self, args, doc):
+        expect_args(args, 7, "ELLIPSE <cx> <cy> <rx> <ry> <stroke> <stroke_w> <fill>")
+        cx, cy, rx, ry = (to_number(a, n) for a, n in zip(args[:4], ("cx", "cy", "rx", "ry")))
+        outline, width, fill = parse_style(*args[4:7])
+        return Shape("oval", [cx - rx, cy - ry, cx + rx, cy + ry], outline, width, fill)
+
+    def _polygon(self, args, doc):
+        # 3 token terakhir = gaya, sisanya = pasangan koordinat titik sudut
+        coord_tokens, style = args[:-3], args[-3:]
+        if len(args) < 9 or len(coord_tokens) % 2 != 0:
+            raise SVGFError("butuh minimal 3 titik (pasangan x y) diikuti "
+                            "<stroke> <stroke_w> <fill>")
+        coords = [to_number(t, "koordinat") for t in coord_tokens]
+        outline, width, fill = parse_style(*style)
+        return Shape("polygon", coords, outline, width, fill)
+
+    def _star(self, args, doc):
+        expect_args(args, 8, "STAR <cx> <cy> <jumlah_sudut> <r_luar> <r_dalam> "
+                             "<stroke> <stroke_w> <fill>")
+        cx, cy = to_number(args[0], "cx"), to_number(args[1], "cy")
+        n = to_positive_int(args[2], "jumlah_sudut")
+        if n < 3:
+            raise SVGFError("jumlah_sudut minimal 3")
+        r_outer, r_inner = to_number(args[3], "r_luar"), to_number(args[4], "r_dalam")
+        outline, width, fill = parse_style(*args[5:8])
+
+        # 2n titik sudut: genap = titik luar, ganjil = titik dalam.
+        # Sudut awal -90 derajat supaya salah satu ujung bintang menghadap ke atas.
+        coords = []
+        for i in range(2 * n):
+            radius = r_outer if i % 2 == 0 else r_inner
+            angle = -math.pi / 2 + i * math.pi / n
+            coords += [cx + radius * math.cos(angle), cy + radius * math.sin(angle)]
+        return Shape("polygon", coords, outline, width, fill)
+
+
+# --------------------------------------------------------------------------
+# Penggambaran
+# --------------------------------------------------------------------------
+def draw_document(canvas, doc):
+    """Menggambar seluruh bentuk dalam Document ke canvas tkinter."""
+    canvas.delete("all")
+    canvas.config(width=doc.width, height=doc.height, bg=doc.background)
+
+    for s in doc.shapes:
+        if s.kind == "line":
+            canvas.create_line(*s.coords, fill=s.fill, width=s.width, capstyle=tk.ROUND)
+        elif s.kind == "rectangle":
+            canvas.create_rectangle(*s.coords, outline=s.outline, width=s.width, fill=s.fill)
+        elif s.kind == "oval":
+            canvas.create_oval(*s.coords, outline=s.outline, width=s.width, fill=s.fill)
+        elif s.kind == "polygon":
+            canvas.create_polygon(*s.coords, outline=s.outline, width=s.width,
+                                  fill=s.fill, joinstyle=tk.MITER)
+
+
+# --------------------------------------------------------------------------
+# Aplikasi GUI
+# --------------------------------------------------------------------------
+class SVGFViewer:
+    def __init__(self, root):
+        self.root = root
+        self.current_path = None
+        self.parser = SVGFParser()
+
+        root.title(WINDOW_TITLE)
+        root.resizable(False, False)
+
+        self.canvas = tk.Canvas(root, width=800, height=600, bg="#FFFFFF",
+                                highlightthickness=0)
+        self.canvas.pack()
+
+        menu = tk.Menu(root)
+        file_menu = tk.Menu(menu, tearoff=0)
+        file_menu.add_command(label="Open...", accelerator="Ctrl+O", command=self.ask_and_open)
+        file_menu.add_command(label="Reload", accelerator="F5", command=self.reload)
+        file_menu.add_separator()
+        file_menu.add_command(label="Exit", command=root.destroy)
+        menu.add_cascade(label="File", menu=file_menu)
+        root.config(menu=menu)
+
+        root.bind("<Control-o>", lambda _e: self.ask_and_open())
+        root.bind("<F5>", lambda _e: self.reload())
+
+    def load(self, path):
+        """Parse dan gambar file. Mengembalikan True jika berhasil."""
+        try:
+            doc = self.parser.parse_file(path)
+        except (OSError, SVGFError, UnicodeDecodeError) as err:
+            messagebox.showerror("Gagal membuka file", f"{path}\n\n{err}")
+            return False
+
+        draw_document(self.canvas, doc)
+        self.current_path = path
+
+        if doc.warnings:
+            for w in doc.warnings:
+                print("[WARNING]", w, file=sys.stderr)
+            shown = "\n".join(doc.warnings[:10])
+            extra = f"\n... dan {len(doc.warnings) - 10} lainnya" if len(doc.warnings) > 10 else ""
+            messagebox.showwarning("Peringatan parsing", shown + extra)
+        return True
+
+    def ask_and_open(self):
+        path = filedialog.askopenfilename(
+            title="Pilih file SVGF",
+            filetypes=[("SVGF files", "*.svgf"), ("All files", "*.*")])
+        if path:
+            self.load(path)
+
+    def reload(self):
+        if self.current_path:
+            self.load(self.current_path)
+
+
+def find_initial_file():
+    """Prioritas: argumen CLI -> nim_310.svgf di folder script -> None."""
+    if len(sys.argv) > 1 and os.path.isfile(sys.argv[1]):
+        return sys.argv[1]
+    local = os.path.join(os.path.dirname(os.path.abspath(__file__)), DEFAULT_FILE)
+    if os.path.isfile(local):
+        return local
+    return None
+
+
+def main():
+    root = tk.Tk()
+    viewer = SVGFViewer(root)
+
+    path = find_initial_file()
+    if path is None:
+        path = filedialog.askopenfilename(
+            title="Pilih file SVGF",
+            filetypes=[("SVGF files", "*.svgf"), ("All files", "*.*")])
+        if not path:            # dialog dibatalkan -> keluar
+            root.destroy()
+            return
+    viewer.load(path)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()
